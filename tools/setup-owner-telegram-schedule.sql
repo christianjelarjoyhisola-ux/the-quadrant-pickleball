@@ -19,6 +19,8 @@
 -- A 120-second HTTP deadline leaves time for its bounded provider/database I/O.
 -- Check every minute, but invoke the worker only when its claim RPC has work.
 -- This avoids idle Edge/API requests; cron itself still runs and records results.
+-- pg_cron stores the full command text with every run, so the worker SQL lives
+-- in a function: logging it inline each minute grew the log past 600 MB.
 
 do $setup$
 declare
@@ -41,10 +43,12 @@ begin
   if exists (select 1 from cron.job where jobname='owner-email-notifications') then
     perform cron.unschedule('owner-email-notifications');
   end if;
-  perform cron.schedule(
-    'owner-telegram-notifications',
-    '* * * * *',
-    $job$
+  create or replace function public.dispatch_owner_telegram_notifications()
+  returns bigint
+  language sql
+  volatile
+  set search_path = ''
+  as $job$
       select net.http_post(
         url := (select decrypted_secret from vault.decrypted_secrets where name = 'owner_telegram_worker_url'),
         headers := jsonb_strip_nulls(jsonb_build_object(
@@ -70,7 +74,13 @@ begin
           and (n.attempts >= 5 or n.first_attempt_at <= now() - interval '23 hours' or n.payload->>'dispatch' = 'started')
         )
       );
-    $job$
+  $job$;
+  revoke all on function public.dispatch_owner_telegram_notifications()
+    from public, anon, authenticated;
+  perform cron.schedule(
+    'owner-telegram-notifications',
+    '* * * * *',
+    'select public.dispatch_owner_telegram_notifications()'
   );
 end;
 $setup$;

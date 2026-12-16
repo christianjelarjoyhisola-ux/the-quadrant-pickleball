@@ -12,9 +12,14 @@ assert.ok(job, 'The deployed schedule must contain its worker SQL');
 assert.ok(claim, 'Test the actual migration claim RPC');
 assert.match(schedule, /'owner-telegram-notifications',\s*'\* \* \* \* \*'/, 'Keep checks every minute');
 
+const command = schedule.match(/'\* \* \* \* \*',\s*'([^']*)'/)?.[1];
+assert.equal(command, 'select public.dispatch_owner_telegram_notifications()', 'pg_cron logs the command on every run, so it must stay short');
+
 const db = new PGlite();
 try {
   await db.exec(`
+    create role anon;
+    create role authenticated;
     create table public.owner_telegram_notifications (
       id uuid primary key default gen_random_uuid(), status text not null,
       attempts integer not null, available_at timestamptz not null,
@@ -34,10 +39,17 @@ try {
       $$;
   `);
   await db.exec(claim);
+  const dispatch = schedule.match(/create or replace function public\.dispatch_owner_telegram_notifications\(\)[\s\S]*?from public, anon, authenticated;/)?.[0];
+  assert.ok(dispatch, 'The schedule must define its dispatch function and lock it down');
+  await db.exec(dispatch);
+  for (const role of ['anon', 'authenticated']) {
+    const { rows: [access] } = await db.query("select has_function_privilege($1, 'public.dispatch_owner_telegram_notifications()', 'execute') as allowed", [role]);
+    assert.equal(access.allowed, false, `${role} must not trigger the worker`);
+  }
 
   const rows = async () => (await db.query('select * from public.owner_telegram_notifications order by id')).rows;
   const requests = async () => (await db.query('select * from net.requests')).rows;
-  await db.exec(job);
+  await db.exec(command);
   assert.equal((await requests()).length, 0, 'An empty queue causes no HTTP invocation');
 
   // The RPC is the oracle: wake if and only if a claim or terminal cleanup
@@ -54,7 +66,7 @@ try {
               await db.query(`insert into public.owner_telegram_notifications(status, attempts, available_at, locked_until, first_attempt_at)
                 values($1, $2, ${availability}, ${lease}, ${firstAttempt})`, [status, attempts]);
               const before = await rows();
-              await db.exec(job);
+              await db.exec(command);
               const calls = await requests();
               await db.query('select * from public.claim_owner_telegram_notifications(3)');
               const changed = JSON.stringify(before) !== JSON.stringify(await rows());
@@ -76,7 +88,7 @@ try {
   // An uncertain dispatch must be finalized even if its retry is not due yet.
   await db.exec(`insert into public.owner_telegram_notifications(status,attempts,available_at,payload)
     values('queued',1,now()+interval '1 hour','{"dispatch":"started"}')`);
-  await db.exec(job);
+  await db.exec(command);
   assert.equal((await requests()).length,1);
   assert.equal((await db.query('select * from public.claim_owner_telegram_notifications(3)')).rows.length,0);
   assert.equal((await rows())[0].status,'failed');
@@ -84,7 +96,7 @@ try {
 
   await db.exec(`insert into public.owner_telegram_notifications(status, attempts, available_at)
     select 'queued', 0, now() from generate_series(1, 10)`);
-  await db.exec(job);
+  await db.exec(command);
   assert.equal((await requests()).length, 1, 'A backlog queues only one worker invocation per check');
   assert.equal((await db.query('select * from public.claim_owner_telegram_notifications(3)')).rows.length, 3);
   console.log(`Owner Telegram schedule: empty queue, ${combinations} claim/cleanup states, and backlog passed.`);

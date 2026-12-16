@@ -6287,6 +6287,7 @@ async function openCourtModal(id){
   $('cmTiersWrap').style.display = (tiers && tiers.length) ? 'block' : 'none';
   if (tiers && tiers.length) tiers.forEach(t => addCourtTierRow(t.from, t.to, t.rate));
   // Photo
+  _courtPhotoPending=null;
   const photo=c?.photo||'';
   $('cmPhoto').value=photo;
   $('cmPhotoUrl').value=photo.startsWith('http')?photo:'';
@@ -6297,22 +6298,54 @@ async function openCourtModal(id){
   $('courtModal').classList.add('show');
 }
 
-function handleCourtPhoto(e){
-  const file=e.target.files[0];
+// Court photos are stored inside the court row, and every visitor downloads all
+// court rows before any court appears. Full-size photos make that query time out.
+const COURT_PHOTO_MAX_CHARS=400000;
+let _courtPhotoPending=null;
+
+async function shrinkCourtPhoto(file){
+  const bitmap=await createImageBitmap(file);
+  try{
+    for(const [maxSide,quality] of [[1280,.8],[1024,.7],[800,.6]]){
+      const scale=Math.min(1,maxSide/Math.max(bitmap.width,bitmap.height));
+      const canvas=document.createElement('canvas');
+      canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+      canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+      const ctx=canvas.getContext('2d');
+      ctx.fillStyle='#fff'; // JPEG has no transparency
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+      const data=canvas.toDataURL('image/jpeg',quality);
+      if(data.length<=COURT_PHOTO_MAX_CHARS)return data;
+    }
+  }finally{bitmap.close();}
+  throw new Error('This photo is too detailed to store. Please choose another one.');
+}
+
+async function handleCourtPhoto(e){
+  const input=e.target,file=input.files[0];
   if(!file)return;
-  const reader=new FileReader();
-  reader.onload=ev=>{
-    const data=ev.target.result;
+  const pending=_courtPhotoPending=shrinkCourtPhoto(file);
+  try{
+    const data=await pending;
+    if(_courtPhotoPending!==pending)return;
     $('cmPhoto').value=data;
     $('cmPhotoUrl').value='';
     const prev=$('cmPhotoPreview');
     prev.src=data;
     prev.style.display='block';
-  };
-  reader.readAsDataURL(file);
+  }catch(error){
+    if(_courtPhotoPending!==pending)return;
+    console.error('handleCourtPhoto:',error);
+    input.value='';
+    toast('This photo could not be used. Please choose a JPG, PNG or WebP image.','err');
+  }finally{
+    if(_courtPhotoPending===pending)_courtPhotoPending=null;
+  }
 }
 
 function previewPhotoUrl(){
+  _courtPhotoPending=null;
   const url=$('cmPhotoUrl').value.trim();
   $('cmPhoto').value=url;
   const prev=$('cmPhotoPreview');
@@ -6321,6 +6354,7 @@ function previewPhotoUrl(){
 }
 
 async function saveCourt(){
+  if(_courtPhotoPending){toast('The photo is still being prepared. Please try again in a moment.','inf');return;}
   const id=$('cmId').value;
   const name=$('cmName').value.trim();
   const desc=$('cmDesc').value.trim();
@@ -6328,6 +6362,7 @@ async function saveCourt(){
   const photo=$('cmPhoto').value||null;
   const rateSchedule=_readTiers();
   if(!name||!rate||isNaN(rate)){toast('Fill all fields.','err');return;}
+  if(photo&&photo.length>COURT_PHOTO_MAX_CHARS){toast('The court photo is too large. Please upload it again.','err');return;}
   const court = id
     ? { ...(await DB.getCourts()).find(c=>c.id===id), name, desc, rate, photo, rateSchedule }
     : { id:'c'+Date.now(), name, desc, rate, blocked:false, feats:[], photo, rateSchedule };

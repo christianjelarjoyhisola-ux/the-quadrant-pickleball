@@ -6,6 +6,19 @@ Types: **Added**, **Changed**, **Fixed**, **Removed**, **Security**, **DB**
 
 ---
 
+## [2026-12-16] - Shrink Court Photos Before Saving
+
+### Fixed
+- Courts stopped loading on the public site because two court rows each held a 15 MB embedded photo, so the courts query hit the database time limit.
+- Admin now resizes court photos (longest side 1280 px, JPEG) and refuses to save one larger than 400,000 characters.
+
+### DB
+- The two oversized photos were moved to `maintenance.court_photo_backup_20261216` (private, not exposed through the API) and cleared from `public.courts`.
+
+**Files affected:** `admin.html`, `tools/check-court-photo-size.mjs`, `package.json`
+
+---
+
 ## [2026-08-30] - Add Confirmed Booking and Player-Limit Rules
 
 ### Changed

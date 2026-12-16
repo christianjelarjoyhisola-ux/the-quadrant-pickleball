@@ -6,6 +6,16 @@ Types: **Added**, **Changed**, **Fixed**, **Removed**, **Security**, **DB**
 
 ---
 
+## [2026-12-16] - Keep the Scheduler Log Small
+
+### DB
+- `cron.job_run_details` had grown to 608 MB because pg_cron logs the full job text every minute. The Telegram check now runs through `public.dispatch_owner_telegram_notifications()`, so each run logs one short line.
+- Earlier run history was kept in `maintenance.cron_run_history_20261216` and `maintenance.cron_commands_20261216` (private).
+
+**Files affected:** `tools/setup-owner-telegram-schedule.sql`, `tools/check-owner-telegram-schedule.mjs`
+
+---
+
 ## [2026-12-16] - Shrink Court Photos Before Saving
 
 ### Fixed
